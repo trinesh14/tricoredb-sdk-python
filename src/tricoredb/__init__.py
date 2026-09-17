@@ -36,6 +36,7 @@ from .client import TriCore
 from .document import Acc, Filter, GroupBy, Stage
 from .errors import (
     NOT_LEADER,
+    OUTCOME_UNKNOWN,
     AuthError,
     ConnectionFailed,
     PoolTimeout,
@@ -68,7 +69,7 @@ __all__ = [
     "StreamEntry", "SqlSource", "DocumentSource",
     "bind_params", "sql_literal", "quote_sql",
     "TriCoreError", "AuthError", "ProtocolError", "PoolTimeout", "ConnectionFailed",
-    "Timeout", "NOT_LEADER",
+    "Timeout", "NOT_LEADER", "OUTCOME_UNKNOWN",
 ]
 
 _ = (

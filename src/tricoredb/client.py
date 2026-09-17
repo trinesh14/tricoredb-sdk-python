@@ -6,6 +6,7 @@ import contextlib
 import json
 import socket
 import threading
+import time
 from collections.abc import Iterator, Sequence
 from typing import Any, Optional
 
@@ -63,11 +64,18 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
         self.granted_features: int = 0
         self._txn_open = False
         self._in_flight = threading.Lock()
+        self._connect_args: dict[str, Any] = {}
+        self._address = ""
 
     @property
     def features(self) -> Features:
         """What the server granted in ``HELLO_OK``, by name."""
         return Features(self.granted_features)
+
+    @property
+    def address(self) -> str:
+        """The ``host:port`` this connection talks to. It changes when the driver follows the leader."""
+        return self._address
 
     @property
     def in_transaction(self) -> bool:
@@ -86,6 +94,9 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
         tls: Optional[TlsOptions] = None,
         read_timeout: Optional[float] = None,
         features: int = FEATURES,
+        follow_leader: bool = True,
+        leader_retries: int = 5,
+        leader_retry_delay: float = 0.25,
     ) -> TriCore:
         """Connect, handshake and, when ``user`` is given, authenticate.
 
@@ -96,6 +107,14 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
 
         ``features`` is the capability bitmap announced in ``HELLO``; mask a bit
         out to opt out of it.
+
+        ``follow_leader`` (on by default) sends a request the server refused with
+        ``not_leader`` again: to the leader the refusal names, over a new
+        connection that replaces this one, or, while no leader is known, to the
+        same node after a pause starting at ``leader_retry_delay`` seconds and
+        doubling up to 2. It gives up after ``leader_retries``. This is safe
+        because a ``not_leader`` refusal was applied nowhere; it never happens
+        inside a session transaction.
         """
         try:
             sock = socket.create_connection((host, port), timeout=timeout)
@@ -118,6 +137,14 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
             raise
         db._read_timeout = read_timeout
         sock.settimeout(read_timeout)
+        db._connect_args = {
+            "user": user, "secret": secret, "client_name": client_name,
+            "timeout": timeout, "tls": tls, "read_timeout": read_timeout,
+            "features": features, "follow_leader": follow_leader,
+            "leader_retries": max(0, leader_retries),
+            "leader_retry_delay": max(0.0, leader_retry_delay),
+        }
+        db._address = frame.join_address(host, port)
         return db
 
     def close(self) -> None:
@@ -169,15 +196,67 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
         payload: dict[str, Any] = {"request_id": request_id, "database": database, "op": op}
         if self.request_timeout_ms is not None:
             payload["options"] = {"timeout_ms": self.request_timeout_ms}
-        tag, body = self._exchange(frame.REQUEST, payload)
-        if tag == frame.ERROR:
-            raise error_frame(TriCoreError, body)
-        if tag != frame.RESPONSE or not isinstance(body, dict):
-            raise ProtocolError(f"expected RESPONSE, got tag {tag}")
-        resp = Response(body)
-        if resp.status != "ok":
-            raise server_refusal(resp, self._txn_open)
-        return resp
+        args = self._connect_args
+        follow = bool(args.get("follow_leader", True))
+        retries = int(args.get("leader_retries", 5))
+        pause = float(args.get("leader_retry_delay", 0.25))
+        retried = 0
+        while True:
+            tag, body = self._exchange(frame.REQUEST, payload)
+            if tag == frame.ERROR:
+                raise error_frame(TriCoreError, body)
+            if tag != frame.RESPONSE or not isinstance(body, dict):
+                raise ProtocolError(f"expected RESPONSE, got tag {tag}")
+            resp = Response(body)
+            if resp.status == "ok":
+                return resp
+            # A `not_leader` refusal was applied nowhere, so sending it again
+            # cannot apply it twice. A session transaction belongs to this
+            # connection and cannot move.
+            if not (follow and resp.is_redirect and not self._txn_open and retried < retries):
+                raise server_refusal(resp, self._txn_open, retried if follow else None)
+            retried += 1
+            hint = resp.leader_hint
+            if hint and hint != self._address and self._move_to(hint):
+                continue
+            time.sleep(pause)
+            pause = min(max(pause * 2, 0.001), frame.MAX_LEADER_RETRY_DELAY)
+
+    def _move_to(self, address: str) -> bool:
+        """Replace this connection with one to ``address``, authenticated as this one was.
+
+        Returns False, leaving this connection untouched, when that fails.
+        """
+        target = frame.split_address(address)
+        if target is None:
+            return False
+        host, port = target
+        args = dict(self._connect_args)
+        timeout = args.get("timeout")
+        args["timeout"] = (
+            frame.FOLLOW_CONNECT_TIMEOUT if timeout is None
+            else min(timeout, frame.FOLLOW_CONNECT_TIMEOUT)
+        )
+        tls = args.get("tls")
+        # The leader's certificate is checked against the name the hint gives.
+        args["tls"] = tls.for_server(host) if tls is not None else None
+        try:
+            fresh = type(self).connect(host, port, **args)
+        except (TriCoreError, OSError):
+            return False
+        old = self._sock
+        self._sock, fresh._sock = fresh._sock, None
+        self._buf = fresh._buf
+        self._fatal = None
+        self.session_id = fresh.session_id
+        self.granted_features = fresh.granted_features
+        self._address = address
+        if old is not None:
+            try:
+                old.close()
+            except OSError:
+                pass
+        return True
 
     def cancel(self, request_id: str) -> int:
         """Stop one of this principal's running statements; returns how many stopped.

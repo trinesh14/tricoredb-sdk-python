@@ -51,7 +51,7 @@ def test_response_exposes_code_hint_and_redirect() -> None:
 
 def test_redirect_is_typed_and_not_followed() -> None:
     with EnvelopePeer(lambda rid, n, body: not_leader_envelope(rid, LEADER_ADDR)) as peer:
-        db = TriCore.connect(port=peer.port)
+        db = TriCore.connect(port=peer.port, follow_leader=False)
         with pytest.raises(TriCoreError) as ei:
             db.execute("INSERT INTO t VALUES (1, 'ada')")
         e = ei.value
@@ -67,11 +67,12 @@ def test_redirect_is_typed_and_not_followed() -> None:
 
 def test_no_leader_to_name_means_wait() -> None:
     with EnvelopePeer(lambda rid, n, body: not_leader_envelope(rid, None)) as peer:
-        db = TriCore.connect(port=peer.port)
+        db = TriCore.connect(port=peer.port, follow_leader=False)
         with pytest.raises(TriCoreError) as ei:
             db.execute("INSERT INTO t VALUES (1)")
         assert (ei.value.code, ei.value.leader_hint, ei.value.is_redirect) == ("not_leader", None, True)
-        assert "wait and try again" in str(ei.value)
+        assert "no address to name" in str(ei.value)
+        assert "follow_leader=False" in str(ei.value)
         assert peer.requests == 1
         db.close()
 
@@ -119,13 +120,14 @@ def test_redirect_inside_session_transaction_ends_the_block_loudly() -> None:
             db.execute("INSERT INTO t VALUES (1, 'ada')")
         assert ei.value.code == "not_leader"
         assert "session transaction is over" in str(ei.value)
+        assert "does not send it anywhere else" in str(ei.value)
         assert peer.connections == 1 and peer.requests == 2
         db.close()
 
 
 def test_coded_refusal_does_not_retire_a_pooled_connection() -> None:
     with EnvelopePeer(lambda rid, n, body: not_leader_envelope(rid, LEADER_ADDR)) as peer:
-        pool = Pool(port=peer.port, size=2)
+        pool = Pool(port=peer.port, size=2, follow_leader=False)
         with pytest.raises(TriCoreError):
             with pool.get() as db:
                 db.execute("INSERT INTO t VALUES (1)")

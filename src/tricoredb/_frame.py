@@ -39,6 +39,27 @@ MAX_SUPPORTED_FRAME_VERSION = 1
 #: How long ``close()`` waits for ``BYE`` before dropping the socket anyway.
 CLOSE_TIMEOUT_SECONDS = 2.0
 
+#: Following the leader: the longest pause between attempts, in seconds.
+MAX_LEADER_RETRY_DELAY = 2.0
+#: Following the leader: the connect deadline for the new connection, in seconds.
+FOLLOW_CONNECT_TIMEOUT = 3.0
+
+
+def split_address(address: str) -> tuple[str, int] | None:
+    """``host:port`` or ``[v6]:port``, as a ``leader_hint`` names it."""
+    if address.startswith("["):
+        host, sep, rest = address[1:].partition("]:")
+    else:
+        host, sep, rest = address.rpartition(":")
+    if not sep or not host or not rest.isdigit():
+        return None
+    port = int(rest)
+    return (host, port) if 0 < port < 65536 else None
+
+
+def join_address(host: str, port: int) -> str:
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
 
 def max_payload_for(tag: int) -> int:
     """The payload ceiling for one tag. An unknown tag gets the tighter one."""

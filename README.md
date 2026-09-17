@@ -101,6 +101,9 @@ db = TriCore.connect(host, port, user=..., secret=...)
 | `tls` | `None` | A `TlsOptions`; see [TLS](#tls) |
 | `read_timeout` | `None` | Socket deadline for each reply, in seconds |
 | `features` | `FEATURES` | Capabilities to request during the handshake |
+| `follow_leader` | `True` | Send a `not_leader` refusal again, to the leader; see [Cluster redirects](#cluster-redirects) |
+| `leader_retries` | `5` | How many times a refused request is sent again |
+| `leader_retry_delay` | `0.25` | First pause, in seconds, before asking again; doubles up to 2 |
 
 A connection is a context manager; `close()` it yourself otherwise.
 
@@ -200,7 +203,7 @@ with Pool("127.0.0.1", 8427, user="admin", secret=secret, size=8) as pool:
         db.execute("INSERT INTO users VALUES (?, ?)", [2, "Grace"])
 ```
 
-- `Pool(host, port, user=None, secret=None, size=8, timeout=10.0, tls=None, read_timeout=None)`
+- `Pool(host, port, user=None, secret=None, size=8, timeout=10.0, tls=None, read_timeout=None, follow_leader=True, leader_retries=5, leader_retry_delay=0.25)`
   opens connections lazily, never more than `size`.
 - `pool.get(timeout=10.0)` borrows a connection for the block, or raises
   `PoolTimeout`.
@@ -342,6 +345,7 @@ except TriCoreError as e:
 | `limit.exceeded` | A resource limit was reached |
 | `state.conflict` | Transaction conflict — retrying the transaction may succeed |
 | `not_leader` | This cluster node cannot serve the request (see below) |
+| `outcome_unknown` | Handed to the leader, answer lost: may have been applied |
 | `internal` | Server fault |
 
 `code` is `None` when the server sent none, or when the driver raised the error
@@ -349,12 +353,30 @@ itself before sending.
 
 ### Cluster redirects
 
-A write that reaches a follower in a cluster fails with `e.code == NOT_LEADER`
-and `e.is_redirect` true. `e.leader_hint` is the leader's `host:port`, or `None`
-during an election. The driver does **not** follow the hint for you: connect to
-the leader yourself — with your own credentials and TLS settings — and decide
-whether the write is safe to repeat. A redirect inside an open transaction block
-ends that block; nothing is re-sent.
+On a replicated cluster only the leader accepts writes. A follower refuses with
+`not_leader`, and the driver handles that itself (`follow_leader=True`, the
+default):
+
+- when the refusal names the leader, the driver opens a connection there,
+  authenticated as before, sends the request again, and keeps that connection;
+- while an election is in progress (no leader named), it waits and asks the
+  same node again, pausing 0.25 s, then 0.5 s, up to 2 s;
+- after `leader_retries` (5) it raises the last refusal.
+
+This is safe because a `not_leader` refusal was applied nowhere. The driver
+never resends inside a transaction block (the block belongs to its connection
+and ends with the refusal), and never resends `OUTCOME_UNKNOWN`: a follower
+handed that request to the leader and lost the answer, so it may have been
+applied. Check before sending it again.
+
+Following uses the address the server reports, so it must be reachable from
+your application; with TLS, the leader's certificate is checked against that
+host name. When it is not reachable, the driver keeps its connection and waits.
+`db.address` is the `host:port` a connection talks to now.
+
+To handle redirects yourself, pass `follow_leader=False`: the error then has
+`e.code == NOT_LEADER`, `e.is_redirect` true, and `e.leader_hint`, the leader's
+`host:port` or `None` during an election.
 
 ## Timeouts and cancellation
 

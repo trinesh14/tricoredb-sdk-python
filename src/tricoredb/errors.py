@@ -10,6 +10,9 @@ if TYPE_CHECKING:
 
 #: The code a not-leader refusal carries. Branch on this, not on the message.
 NOT_LEADER = "not_leader"
+#: A request a follower handed to the leader and lost the answer to: it may or
+#: may not have been applied, so the driver never sends it again.
+OUTCOME_UNKNOWN = "outcome_unknown"
 
 
 class TriCoreError(Exception):
@@ -96,8 +99,12 @@ def message_of(data: Any) -> Optional[str]:
     return None
 
 
-def server_refusal(resp: Response, txn_open: bool) -> TriCoreError:
-    """The typed error for a response whose status is not ``ok``."""
+def server_refusal(resp: Response, txn_open: bool, retried: Optional[int] = None) -> TriCoreError:
+    """The typed error for a response whose status is not ``ok``.
+
+    ``retried`` is how many times the driver already sent the request again,
+    or ``None`` when following the leader is off.
+    """
     message = f"{message_of(resp.data) or 'request failed'} (server status: {resp.status})"
     code = resp.error_code
     leader_hint = resp.leader_hint
@@ -105,16 +112,26 @@ def server_refusal(resp: Response, txn_open: bool) -> TriCoreError:
         if leader_hint:
             message += (
                 f" [{NOT_LEADER}: this node is not the leader; the leader serves clients "
-                f"at `{leader_hint}`. This driver does not follow the hint on its own: a "
-                "new connection authenticates again, and only you know whether that address "
-                "is reachable from here. Send this request there."
+                f"at `{leader_hint}`."
             )
         else:
             message += (
                 f" [{NOT_LEADER}: this node is not the leader and there is no address to "
                 "name (an election is in progress, this node has no [raft] configured, or "
-                "the leader has no address in [[raft.peers]]). There is nowhere to redirect "
-                "to: wait and try again."
+                "the leader has no address in [[raft.peers]])."
+            )
+        if txn_open:
+            message += " Inside a session transaction the driver does not send it anywhere else."
+        elif retried is None:
+            message += (
+                " Following the leader is off (follow_leader=False): send this request "
+                "there yourself."
+            )
+        elif retried > 0:
+            message += f" The driver sent it again {retried} time(s) and was refused each time"
+            message += (
+                "; check that this address is reachable from here." if leader_hint
+                else "; try again later."
             )
         if txn_open:
             message += (

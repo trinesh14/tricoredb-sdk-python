@@ -100,6 +100,8 @@ class EnvelopePeer(_Listener):
         self._reply = reply
         self._features = features
         self.requests = 0
+        self.auth_users: list[str] = []
+        self.request_ids: list[str] = []
         super().__init__()
 
     def session(self, conn: socket.socket) -> None:
@@ -107,11 +109,13 @@ class EnvelopePeer(_Listener):
             if tag == HELLO:
                 conn.sendall(frame(HELLO_OK, {"ok": True, "features": self._features}))
             elif tag == AUTH:
+                self.auth_users.append(body["username"])
                 conn.sendall(frame(AUTH_OK, {"ok": True, "session_id": "s1"}))
             elif tag == CLOSE:
                 conn.sendall(frame(BYE, {}))
             elif tag == REQUEST:
                 self.requests += 1
+                self.request_ids.append(body["request_id"])
                 conn.sendall(frame(RESPONSE, self._reply(body["request_id"], self.requests, body)))
 
 

@@ -39,6 +39,9 @@ class Pool:
         client_name: str = "tricoredb-python-pool",
         tls: Optional[TlsOptions] = None,
         read_timeout: Optional[float] = None,
+        follow_leader: bool = True,
+        leader_retries: int = 5,
+        leader_retry_delay: float = 0.25,
     ) -> None:
         if size < 1:
             raise ValueError("pool size must be >= 1")
@@ -47,6 +50,7 @@ class Pool:
         self._timeout, self._client_name = timeout, client_name
         self._read_timeout = read_timeout
         self._tls = tls
+        self._follow = (follow_leader, leader_retries, leader_retry_delay)
         self._size = size
         self._idle: list[TriCore] = []
         self._created = 0
@@ -58,7 +62,8 @@ class Pool:
         return TriCore.connect(
             self._host, self._port, user=self._user, secret=self._secret,
             client_name=self._client_name, timeout=self._timeout, tls=self._tls,
-            read_timeout=self._read_timeout,
+            read_timeout=self._read_timeout, follow_leader=self._follow[0],
+            leader_retries=self._follow[1], leader_retry_delay=self._follow[2],
         )
 
     @contextlib.contextmanager

@@ -29,7 +29,7 @@ MONOREPO_ALL = [
     "StreamEntry", "SqlSource", "DocumentSource",
     "bind_params", "sql_literal", "quote_sql",
     "TriCoreError", "AuthError", "ProtocolError", "PoolTimeout", "ConnectionFailed",
-    "Timeout", "NOT_LEADER",
+    "Timeout", "NOT_LEADER", "OUTCOME_UNKNOWN",
 ]
 
 REPO = Path(__file__).resolve().parents[1]
@@ -56,7 +56,7 @@ def test_version_matches_pyproject() -> None:
     text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     m = re.search(r'^version = "([^"]+)"', text, re.M)
     assert m is not None
-    assert tricoredb.__version__ == m.group(1) == "0.1.0"
+    assert tricoredb.__version__ == m.group(1) == "0.2.0"
 
 
 def test_py_typed_marker_ships_in_the_package() -> None:

@@ -45,6 +45,16 @@ class TlsOptions:
         self.client_cert_file = client_cert_file
         self.client_key_file = client_key_file
 
+    def for_server(self, server_name: str) -> TlsOptions:
+        """The same options, checking the certificate against ``server_name``."""
+        return TlsOptions(
+            ca_file=self.ca_file,
+            server_name=server_name,
+            danger_accept_invalid_certs=self.danger_accept_invalid_certs,
+            client_cert_file=self.client_cert_file,
+            client_key_file=self.client_key_file,
+        )
+
     def _context(self) -> ssl.SSLContext:
         # PROTOCOL_TLS_CLIENT: hostname checking and CERT_REQUIRED on, empty trust store.
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

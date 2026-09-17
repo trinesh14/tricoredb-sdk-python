@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-09-17
+
+### Added
+
+- Following the leader: a request refused with `not_leader` is sent again,
+  to the leader the refusal names (over a new connection that replaces the
+  current one) or, while no leader is known, to the same node after a pause.
+  On by default for `TriCore.connect` and `Pool`; `follow_leader=False`
+  restores the previous behaviour. `leader_retries` (5) and
+  `leader_retry_delay` (0.25 s) bound it. Never inside a session transaction.
+- `OUTCOME_UNKNOWN`: the code of a request a follower handed to the leader
+  and lost the answer to. It is never resent.
+- `TriCore.address`: the `host:port` a connection talks to.
+- `TlsOptions.for_server()`: the same options for another server name.
+
+### Changed
+
+- A `not_leader` error message now says whether the driver already retried.
+
 ## [0.1.0] - 2026-09-15
 
 First release on PyPI.
@@ -35,5 +54,6 @@ First release on PyPI.
 - With TLS and no `ca_file`, the trust store is empty: the client never falls
   back to operating-system root certificates.
 
-[Unreleased]: https://github.com/trinesh14/tricoredb-sdk-python/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/trinesh14/tricoredb-sdk-python/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/trinesh14/tricoredb-sdk-python/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/trinesh14/tricoredb-sdk-python/releases/tag/v0.1.0
