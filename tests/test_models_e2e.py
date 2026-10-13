@@ -305,7 +305,8 @@ def test_graph_refusals(db: TriCore) -> None:
     db.graph_add_edge("py_gneg", "neg", "a", "b", "L", {"weight": -3})
     refused(db.graph_weighted_shortest_path, "py_gneg", "a", "b")
     refused(db.graph_query, "py_gneg", "CREATE (n:X) RETURN n")
-    refused(db.graph_query, "py_gneg", "MATCH (n) WITH n RETURN n")
+    # Refused by 0.1.0-rc.2; the server reads WITH since 0.1.0-rc.3.
+    db.graph_query("py_gneg", "MATCH (n) WITH n RETURN n")
     refused(db.graph_query, "py_gneg", "THIS IS NOT CYPHER")
     refused(db.request, {"Graph": {"Frobnicate": {"graph": "py_gneg"}}})
     db.graph_drop("py_gneg")
