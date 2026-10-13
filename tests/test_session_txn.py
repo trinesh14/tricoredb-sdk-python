@@ -92,16 +92,50 @@ def test_d_isolation_and_socket_binding(conns: tuple[TriCore, TriCore]) -> None:
     assert count(other) == 2
 
 
-def test_nesting_is_refused(conns: tuple[TriCore, TriCore]) -> None:
-    db, _ = conns
+def test_nesting_opens_a_block_that_rolls_back_on_its_own(conns: tuple[TriCore, TriCore]) -> None:
+    # Server 0.1.0-rc.3 and later: a BEGIN inside an open block opens a nested
+    # block backed by a savepoint. 0.1.0-rc.2 refused it.
+    db, other = conns
+
+    def ids(conn: TriCore) -> list[str]:
+        return [r[0] for r in conn.query(f"SELECT id FROM {T} ORDER BY id").rows]
+
+    before = ids(other)
+    assert len(before) == 2
     db.begin()
-    db.execute(f"INSERT INTO {T} VALUES (6, 600)")
-    with pytest.raises(TriCoreError) as ei:
-        db.begin()
-    assert "`BEGIN` is refused" in str(ei.value) and "already open" in str(ei.value)
+    db.execute(f"INSERT INTO {T} VALUES (60, 6000)")
+    assert db.begin()["nested_depth"] == 1
     assert db.in_transaction
-    db.rollback()
-    assert count(db) == 2
+    db.execute(f"INSERT INTO {T} VALUES (61, 6100)")
+    assert ids(db) == [*before, "60", "61"]
+    assert db.rollback()["nested_depth"] == 0
+    assert db.in_transaction, "the outer block is still open"
+    assert ids(db) == [*before, "60"], "only the inner block was undone"
+    assert ids(other) == before, "nothing is committed yet"
+    assert db.commit()["transaction"] == "committed"
+    assert not db.in_transaction
+    assert ids(other) == [*before, "60"]
+
+    # A nested block that commits keeps its writes only if the outer one does.
+    db.begin()
+    db.begin()
+    db.execute(f"INSERT INTO {T} VALUES (62, 6200)")
+    assert db.commit()["nested_depth"] == 0
+    assert db.in_transaction
+    assert db.rollback()["transaction"] == "rolled_back"
+    assert not db.in_transaction and ids(other) == [*before, "60"]
+
+    # transaction_block inside an open block is a nested block: an exception
+    # undoes its own writes and leaves the outer block open.
+    db.begin()
+    db.execute(f"DELETE FROM {T} WHERE id = 60")
+    with pytest.raises(Boom):
+        with db.transaction_block() as tx:
+            tx.execute(f"INSERT INTO {T} VALUES (63, 6300)")
+            raise Boom("inner failure")
+    assert db.in_transaction and ids(db) == before
+    db.commit()
+    assert ids(other) == before and count(db) == 2
 
 
 def test_e_transaction_block(conns: tuple[TriCore, TriCore]) -> None:

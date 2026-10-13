@@ -331,8 +331,12 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
 
         Requires ``SESSION_TXN``; without it this raises by name and sends
         nothing (it never autocommits). The server's in-block rules apply: a
-        failed statement aborts the block, no nesting, no DDL, an idle block is
-        rolled back.
+        failed statement aborts the block, no DDL, an idle block is rolled back.
+
+        Inside an open block, server 0.1.0-rc.3 and later open a nested block
+        (a savepoint): its ``commit()`` releases it, its ``rollback()`` undoes
+        only that block, and both answer with ``nested_depth`` instead of
+        ``transaction``. Earlier servers refuse it.
         """
         if not self.granted_features & FEATURE_SESSION_TXN:
             err = TriCoreError(SESSION_TXN_NOT_GRANTED)
@@ -372,8 +376,11 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
             if keyword != "BEGIN" and not getattr(e, "not_sent", False):
                 self._txn_open = False
             raise
-        self._txn_open = keyword == "BEGIN"
         data = resp.data
+        body = data.get("Json") if isinstance(data, dict) else None
+        # A reply carrying `nested_depth` came from a nested block: the outer one is still open.
+        nested = isinstance(body, dict) and isinstance(body.get("nested_depth"), int)
+        self._txn_open = keyword == "BEGIN" or nested
         if isinstance(data, dict) and "Json" in data:
             return dict(data["Json"])
         raise ProtocolError(f"expected Json for {keyword}, got {kind(data)}")
