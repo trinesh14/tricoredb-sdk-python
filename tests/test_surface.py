@@ -24,7 +24,7 @@ from tricoredb import (
 
 MONOREPO_ALL = [
     "TriCore", "Pool", "Rows", "Response", "TlsOptions", "Features",
-    "Filter", "Stage", "Acc", "GroupBy",
+    "Filter", "Stage", "Acc", "GroupBy", "Bulk", "Expiry", "CacheLock", "FreshRead",
     "CypherRows", "Page", "GraphPath", "Traversal", "VectorHits", "VectorMatch",
     "StreamEntry", "SqlSource", "DocumentSource",
     "bind_params", "sql_literal", "quote_sql",
@@ -56,7 +56,7 @@ def test_version_matches_pyproject() -> None:
     text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
     m = re.search(r'^version = "([^"]+)"', text, re.M)
     assert m is not None
-    assert tricoredb.__version__ == m.group(1) == "0.2.0"
+    assert tricoredb.__version__ == m.group(1) == "0.3.0"
 
 
 def test_py_typed_marker_ships_in_the_package() -> None:

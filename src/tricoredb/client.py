@@ -63,6 +63,7 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
         #: The feature bitmap the server granted in ``HELLO_OK``.
         self.granted_features: int = 0
         self._txn_open = False
+        self.txn = None
         self._in_flight = threading.Lock()
         self._connect_args: dict[str, Any] = {}
         self._address = ""
@@ -194,8 +195,13 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
         request_id = f"py-{self._rid_prefix}-{self._rid}"
         self.last_request_id = request_id
         payload: dict[str, Any] = {"request_id": request_id, "database": database, "op": op}
+        options: dict[str, Any] = {}
         if self.request_timeout_ms is not None:
-            payload["options"] = {"timeout_ms": self.request_timeout_ms}
+            options["timeout_ms"] = self.request_timeout_ms
+        if self.txn is not None:
+            options["txn"] = self.txn
+        if options:
+            payload["options"] = options
         args = self._connect_args
         follow = bool(args.get("follow_leader", True))
         retries = int(args.get("leader_retries", 5))
@@ -213,7 +219,8 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
             # A `not_leader` refusal was applied nowhere, so sending it again
             # cannot apply it twice. A session transaction belongs to this
             # connection and cannot move.
-            if not (follow and resp.is_redirect and not self._txn_open and retried < retries):
+            in_txn = self._txn_open or self.txn is not None
+            if not (follow and resp.is_redirect and not in_txn and retried < retries):
                 raise server_refusal(resp, self._txn_open, retried if follow else None)
             retried += 1
             hint = resp.leader_hint

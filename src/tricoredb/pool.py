@@ -128,7 +128,8 @@ class Pool:
             raise
 
     def _release(self, conn: TriCore, broken: bool) -> None:
-        if conn.in_transaction:
+        # An open document or graph transaction would follow the connection to its next borrower.
+        if conn.in_transaction or conn.txn is not None:
             broken = True
         with self._available:
             if broken or self._closed:

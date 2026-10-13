@@ -225,6 +225,36 @@ class StreamEntry:
         return {f.decode("utf-8"): v.decode("utf-8") for f, v in self.fields}
 
 
+@dataclass(frozen=True)
+class FreshRead:
+    """A ``cache_get_fresh`` answer.
+
+    ``state`` is ``fresh``, ``stale``, ``missing`` (a cached absence) or
+    ``miss``. ``fresh`` and ``stale`` carry ``value``. ``refresh`` is true for
+    the one caller that should refresh a stale value, ``lease`` for the one
+    that should compute a missing one; the others get ``retry_after_ms``."""
+
+    state: str
+    value: Optional[bytes] = None
+    refresh: bool = False
+    lease: bool = False
+    retry_after_ms: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class CacheLock:
+    """A ``cache_lock_acquire`` answer. ``token`` is the fencing token, which
+    only ever rises for one lock; it is ``None`` when ``holder`` has the lock."""
+
+    acquired: bool
+    token: Optional[int] = None
+    holder: Optional[str] = None
+    expires_at_ms: Optional[int] = None
+
+    def __bool__(self) -> bool:
+        return self.acquired
+
+
 def stream_entries(payload: dict[str, Any]) -> list[StreamEntry]:
     return [
         StreamEntry(e["id"], [(bytes(f), bytes(v)) for f, v in e.get("fields", [])])

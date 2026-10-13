@@ -234,6 +234,40 @@ Also: `doc_update`, `doc_update_many`, `doc_delete`, `doc_list_collections`,
 `doc_drop_collection`, `doc_create_index`, `doc_drop_index`, `doc_list_indexes`,
 `doc_analyze`.
 
+### Batches, options and transactions
+
+These need server 0.1.0-rc.3 or later; an older server answers them with an error.
+
+```python
+from tricoredb import Bulk
+
+ids = db.doc_insert_many("people", [{"name": "Lin"}, {"_id": "kay", "name": "Kay"}])
+db.doc_replace("people", "kay", {"name": "Kay", "city": "Oslo"}, return_="After")
+
+# One atomic batch: every item lands or none does.
+db.doc_bulk_write("people", [
+    Bulk.insert({"name": "Tim"}, id="tim"),
+    Bulk.update_one("kay", inc={"visits": 1}),
+    Bulk.delete(ids[0]),
+])
+
+# A transaction spans requests on this connection until it commits or rolls back.
+db.doc_begin_transaction()            # sets db.txn
+try:
+    db.doc_update("people", "kay", {"city": "Bergen"})
+    db.doc_commit_transaction()
+except Exception:
+    db.doc_rollback_transaction()     # a refused commit leaves it open
+    raise
+```
+
+| Group | Methods |
+| --- | --- |
+| Writes | `doc_replace`, `doc_insert_many`, `doc_delete_many`, `doc_bulk_write` (items from `Bulk`: `insert`, `update_one`, `replace`, `delete`) |
+| Transactions | `doc_begin_transaction`, `doc_commit_transaction`, `doc_rollback_transaction` |
+| Collections | `doc_rename_collection`, `doc_set_collection_options`, `doc_get_collection_options` (schema, defaults, versioning), `doc_purge_expired` |
+| Indexes and plans | `doc_rebuild_index`, `doc_explain` |
+
 ## Vectors
 
 ```python
@@ -247,6 +281,32 @@ Higher scores are closer for every metric (`l2` scores are negated distances).
 
 Also: `vector_get`, `vector_delete`, `vector_list_collections`,
 `vector_describe_collection`, `vector_list_vectors`, `vector_drop_collection`.
+
+### Batches, named vectors and more searches
+
+These need server 0.1.0-rc.3 or later; an older server answers them with an error.
+
+```python
+db.vector_upsert_many("embeddings", [
+    {"id": "doc-2", "vector": [0.3, 0.1, 0.9], "metadata": {"lang": "en"}},
+    {"id": "doc-3", "vector": [0.2, 0.2, 0.2]},
+])
+per_query = db.vector_search_batch("embeddings", [[0.1, 0.2, 0.3], [0.9, 0, 0]], 5, filter={"lang": "en"})
+similar = db.vector_search_by_examples("embeddings", ["doc-1"], 5)
+english = db.vector_count("embeddings", {"lang": "en"})
+
+db.vector_add_named_vector("embeddings", "title", 2, "dot")
+db.vector_upsert_named("embeddings", "doc-1", {"default": [0.1, 0.2, 0.3], "title": [1, 2]})
+by_title = db.vector_search("embeddings", [1, 2], 5, options={"using": "title"})
+```
+
+| Group | Methods |
+| --- | --- |
+| Writes | `vector_upsert_many`, `vector_upsert_text`, `vector_upsert_named`, `vector_delete_many`, `vector_delete_by_filter`, `vector_update_by_filter` |
+| Searches | `vector_search_batch`, `vector_search_multi`, `vector_search_by_examples`, and the `options` of `vector_search` (`using`, `offset`, `exact`, `namespace`, ...) |
+| Reads | `vector_count`, `vector_list_partitions`, `vector_embed`, `vector_list_aliases` |
+| Collections | `vector_add_named_vector`, `vector_set_alias`, `vector_set_collection_config`, `vector_copy_collection`, `vector_rename_collection` |
+| Index | `vector_rebuild_index`, `vector_index_stats`, `vector_measure_recall` |
 
 ## Graphs
 
@@ -268,6 +328,34 @@ Also: `graph_get_node`, `graph_get_edge`, `graph_delete_node`, `graph_delete_edg
 `graph_degree`, `graph_traverse`, `graph_weighted_shortest_path`,
 `graph_list_nodes`, `graph_list_edges`, `graph_list`, `graph_drop`.
 
+### Batches, algorithms, schema and Cypher writes
+
+These need server 0.1.0-rc.3 or later; an older server answers them with an error.
+
+```python
+db.graph_add_many("social",
+    nodes=[{"id": "lin", "labels": ["person"]}, {"id": "kay", "labels": ["person"]}],
+    edges=[{"id": "e2", "from": "lin", "to": "kay", "label": "knows"}])
+ranks = db.graph_page_rank("social", limit=10)      # {"ranks": [{"id", "score"}], ...}
+parts = db.graph_connected_components("social")
+
+db.graph_create_constraint("social", "unique_name", "person", "name", "unique")
+db.graph_execute("social", "CREATE (n:person {name: 'Tim'})")
+
+db.graph_begin_transaction("social")   # sets db.txn; graph_execute is queued until the commit
+db.graph_execute("social", "CREATE (n:person {name: 'Una'})")
+db.graph_commit_transaction("social")
+```
+
+| Group | Methods |
+| --- | --- |
+| Writes | `graph_add_many`, `graph_remove_many`, `graph_update_node`, `graph_update_edge`, `graph_import_csv`, `graph_copy`, `graph_execute` (Cypher writes) |
+| Transactions | `graph_begin_transaction`, `graph_commit_transaction`, `graph_rollback_transaction` |
+| Walks and paths | `graph_dfs`, `graph_subgraph`, `graph_k_shortest_paths`, `graph_all_paths` |
+| Algorithms | `graph_page_rank`, `graph_centrality`, `graph_communities`, `graph_connected_components`, `graph_triangle_count`, `graph_node_similarity`, `graph_detect_cycle` |
+| Schema | `graph_create_node_index`, `graph_create_constraint`, `graph_drop_schema_object`, `graph_list_schema_objects`, `graph_find_nodes` |
+| Inspection | `graph_stats`, `graph_schema`, `graph_check_consistency` |
+
 ## Cache
 
 Values are `bytes`; `*_text` helpers exist for text.
@@ -287,6 +375,46 @@ db.cache_delete("sessions", "user:1")       # True if it existed
 | Sets | `cache_sadd`, `cache_srem`, `cache_sismember`, `cache_scard`, `cache_smembers` |
 | Hashes | `cache_hset`, `cache_hset_text`, `cache_hget`, `cache_hdel`, `cache_hgetall`, `cache_hexists`, `cache_hlen` |
 | Streams | `cache_xadd`, `cache_xadd_text`, `cache_xlen`, `cache_xrange`, `cache_xread`, `cache_xdel`, `cache_xtrim` |
+
+The groups below need server 0.1.0-rc.3 or later; an older server answers them
+with an error.
+
+```python
+from tricoredb import Expiry
+
+db.cache_mset("sessions", [("user:1", b"a"), ("user:2", b"b")])
+values = db.cache_mget("sessions", ["user:1", "user:9"])     # [b"a", None]
+db.cache_set_if("sessions", "user:1", b"c", "IfPresent", Expiry.keep())
+
+db.cache_zadd("scores", "board", [(b"ada", 12), (b"lin", 7)])
+top = db.cache_zrange_with_scores("scores", "board", 0, 9, rev=True)
+
+lock = db.cache_lock_acquire("locks", "report", "worker-1", 30_000)
+if lock:
+    # pass lock.token to whatever the lock protects, then:
+    db.cache_lock_release("locks", "report", "worker-1")
+```
+
+| Group | Methods |
+| --- | --- |
+| Keys | `cache_mget`, `cache_mset`, `cache_set_if`, `cache_compare_and_swap`, `cache_get_del`, `cache_get_set`, `cache_get_ex`, `cache_append`, `cache_expire_at` |
+| Freshness | `cache_set_fresh`, `cache_get_fresh`, `cache_set_missing`, `cache_warm` |
+| Sorted sets | `cache_zadd`, `cache_zrem`, `cache_zscore`, `cache_zcard`, `cache_zrank`, `cache_zrange`, `cache_zrange_with_scores`, `cache_zrangebyscore`, `cache_zrangebyscore_with_scores`, `cache_zincrby` |
+| Locks | `cache_lock_acquire`, `cache_lock_renew`, `cache_lock_release` |
+| Bitmaps | `cache_set_bit`, `cache_get_bit`, `cache_bit_count`, `cache_bit_pos`, `cache_bit_op` |
+| HyperLogLog | `cache_pfadd`, `cache_pfcount`, `cache_pfmerge` |
+| Lists | `cache_lmove`, `cache_ltrim`, `cache_blpop`, `cache_brpop` |
+| Sets and hashes | `cache_sunion`, `cache_sinter`, `cache_sdiff`, `cache_srandmember`, `cache_hincrby` |
+| Batches and scripts | `cache_pipeline`, `cache_transaction`, `cache_script_load`, `cache_script_run` |
+| Pub/Sub | `cache_publish`, `cache_poll` |
+| Administration | `cache_stats`, `cache_hot_keys`, `cache_set_namespace_limit`, `cache_get_namespace_limit`, `cache_purge_expired`, `cache_flush_database` |
+
+`cache_pipeline`, `cache_transaction` and `cache_script_load` take operations
+in the server's wire form, such as `{"Incr": {"namespace": "n", "key": "k", "by": 1}}`,
+and each result is `{"ok": <response data>}` or `{"error": "..."}`.
+`cache_flush_database` and `cache_purge_expired` act on the whole database
+named in their last argument. `cache_hot_keys` is refused unless the server
+sets `[cache] hot_keys`.
 
 ## LLM context
 
@@ -425,7 +553,12 @@ on GitHub rather than a public issue.
 
 | tricoredb | Python | TriCoreDB protocol |
 | --- | --- | --- |
-| 0.1.x | 3.9 – 3.14 | 1.0 |
+| 0.1.x, 0.2.x | 3.9 – 3.14 | 1.0 |
+| 0.3.x | 3.9 – 3.14 | 1.0 |
+
+0.3 adds methods for the operations of server 0.1.0-rc.3. They need that server
+or a later one; the methods of earlier releases work against older servers as
+before.
 
 This package follows [semantic versioning](https://semver.org). See the
 [changelog](https://github.com/trinesh14/tricoredb-sdk-python/blob/main/CHANGELOG.md)

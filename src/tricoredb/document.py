@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional, Union
 
 from ._base import ClientBase
@@ -152,6 +153,45 @@ class Stage:
         return {"Count": {"field": field}}
 
 
+class Bulk:
+    """Builders for the items of ``doc_bulk_write``.
+
+    The items apply in order as one atomic batch, and a later item sees the
+    effect of an earlier one. ``expected_version`` needs a versioned collection.
+    """
+
+    @staticmethod
+    def insert(document: dict[str, Any], id: Optional[str] = None) -> dict[str, Any]:
+        """Insert a document; the id is generated when omitted."""
+        return {"Insert": {"id": id, "document": document}}
+
+    @staticmethod
+    def update_one(
+        id: str,
+        set: Optional[dict[str, Any]] = None,
+        inc: Optional[dict[str, Any]] = None,
+        upsert: bool = False,
+        expected_version: Optional[int] = None,
+    ) -> dict[str, Any]:
+        return {"UpdateOne": {"id": id, "update": _document_update(set, inc), "upsert": upsert,
+                              "expected_version": expected_version}}
+
+    @staticmethod
+    def replace(
+        id: str,
+        document: dict[str, Any],
+        upsert: bool = False,
+        expected_version: Optional[int] = None,
+    ) -> dict[str, Any]:
+        """Swap a document's whole body."""
+        return {"Replace": {"id": id, "document": document, "upsert": upsert,
+                            "expected_version": expected_version}}
+
+    @staticmethod
+    def delete(id: str, expected_version: Optional[int] = None) -> dict[str, Any]:
+        return {"Delete": {"id": id, "expected_version": expected_version}}
+
+
 def _document_update(
     set_: Optional[dict[str, Any]], inc: Optional[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -288,3 +328,139 @@ class DocumentMixin(ClientBase):
     def doc_analyze(self, collection: str, database: str = "main") -> dict[str, Any]:
         """Approximate statistics the optimizer uses."""
         return dict(self._json({"Document": {"Analyze": {"collection": collection}}}, database))
+
+    # -- document: server 0.1.0-rc.3 and later --
+
+    def doc_begin_transaction(self, serializable: bool = False, database: str = "main") -> str:
+        """Open a document transaction and make it this connection's ``txn``.
+
+        Every later request reads and writes inside it until it is committed
+        or rolled back. Snapshot isolation, or with ``serializable`` its reads
+        are validated at commit. Returns the transaction id."""
+        self._refuse_second_txn()
+        txn = str(self._json(
+            {"Document": {"BeginTransaction": {"serializable": serializable}}}, database)["txn"])
+        self.txn = txn
+        return txn
+
+    def doc_commit_transaction(self, database: str = "main") -> dict[str, Any]:
+        """Commit this connection's ``txn``: every write lands as one batch, or
+        a conflict is raised and nothing lands. After a refusal the transaction
+        is still open on the server; roll it back. Returns ``{"committed", "writes"}``."""
+        body = dict(self._json({"Document": "CommitTransaction"}, database))
+        self.txn = None
+        return body
+
+    def doc_rollback_transaction(self, database: str = "main") -> None:
+        """Discard this connection's ``txn``."""
+        self._end_txn({"Document": "RollbackTransaction"}, database)
+
+    def doc_replace(
+        self,
+        collection: str,
+        id: str,
+        document: Any,
+        upsert: Optional[bool] = None,
+        return_: Optional[str] = None,
+        expected_version: Optional[int] = None,
+        database: str = "main",
+    ) -> dict[str, Any]:
+        """Swap a document's whole body: anything not in ``document`` is gone. ``return_`` is
+        ``"Before"`` or ``"After"`` to get the document back; ``expected_version`` needs a versioned
+        collection."""
+        op: dict[str, Any] = {"collection": collection, "id": id, "document": document}
+        if upsert is not None:
+            op["upsert"] = upsert
+        if return_ is not None:
+            op["return"] = return_
+        if expected_version is not None:
+            op["expected_version"] = expected_version
+        return dict(self._json({"Document": {"Replace": op}}, database))
+
+    def doc_insert_many(
+        self,
+        collection: str,
+        documents: Sequence[Any],
+        database: str = "main",
+    ) -> list[Any]:
+        """Insert several documents as one atomic batch and return their ids in order."""
+        op: dict[str, Any] = {"collection": collection, "documents": list(documents)}
+        return list(self._json({"Document": {"InsertMany": op}}, database)["ids"] or [])
+
+    def doc_delete_many(self, collection: str, filter: Any, database: str = "main") -> int:
+        """Delete every document matching ``filter`` and return how many."""
+        op: dict[str, Any] = {"collection": collection, "filter": filter}
+        return int(self._json({"Document": {"DeleteMany": op}}, database)["deleted"])
+
+    def doc_rename_collection(
+        self,
+        collection: str,
+        to: str,
+        database: str = "main",
+    ) -> dict[str, Any]:
+        """Move a collection, its documents and its indexes to a new name. Refused when ``to`` exists."""
+        op: dict[str, Any] = {"collection": collection, "to": to}
+        return dict(self._json({"Document": {"RenameCollection": op}}, database))
+
+    def doc_purge_expired(self, collection: str, database: str = "main") -> dict[str, Any]:
+        """Delete the documents a TTL index says have expired, now: ``{"purged", "more"}``."""
+        op: dict[str, Any] = {"collection": collection}
+        return dict(self._json({"Document": {"PurgeExpired": op}}, database))
+
+    def doc_explain(
+        self,
+        collection: str,
+        filter: Any = None,
+        limit: Optional[int] = None,
+        sort: Optional[Sequence[Any]] = None,
+        skip: Optional[int] = None,
+        database: str = "main",
+    ) -> dict[str, Any]:
+        """Run a find and describe how it ran instead of returning its documents.
+        ``None`` matches all; ``sort`` holds ``{"field", "descending"}`` keys."""
+        op: dict[str, Any] = {"collection": collection,
+                              "filter": Filter.all() if filter is None else filter}
+        if limit is not None:
+            op["limit"] = limit
+        if sort is not None:
+            op["sort"] = list(sort)
+        if skip is not None:
+            op["skip"] = skip
+        return dict(self._json({"Document": {"Explain": op}}, database))
+
+    def doc_rebuild_index(
+        self,
+        collection: str,
+        index_name: str,
+        database: str = "main",
+    ) -> dict[str, Any]:
+        """Rebuild one index from the stored documents."""
+        op: dict[str, Any] = {"collection": collection, "index_name": index_name}
+        return dict(self._json({"Document": {"RebuildIndex": op}}, database))
+
+    def doc_set_collection_options(
+        self,
+        collection: str,
+        options: Mapping[str, Any],
+        database: str = "main",
+    ) -> dict[str, Any]:
+        """Set a collection's options (``schema``, ``defaults``, ``versioned``), replacing any it had.
+        Refused when an existing document would break the new schema."""
+        op: dict[str, Any] = {"collection": collection, "options": dict(options)}
+        return dict(self._json({"Document": {"SetCollectionOptions": op}}, database))
+
+    def doc_get_collection_options(self, collection: str, database: str = "main") -> dict[str, Any]:
+        """A collection's options: ``schema``, ``defaults`` and ``versioned``."""
+        op: dict[str, Any] = {"collection": collection}
+        return dict(self._json({"Document": {"GetCollectionOptions": op}}, database)["options"] or {})
+
+    def doc_bulk_write(
+        self,
+        collection: str,
+        ops: Sequence[Any],
+        database: str = "main",
+    ) -> dict[str, Any]:
+        """Many inserts, updates, replaces and deletes on one collection (see :class:`Bulk`), applied
+        in order as one atomic batch."""
+        op: dict[str, Any] = {"collection": collection, "ops": list(ops)}
+        return dict(self._json({"Document": {"BulkWrite": op}}, database))

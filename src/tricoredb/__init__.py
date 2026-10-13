@@ -32,8 +32,9 @@ from ._handshake import (
     Features,
 )
 from ._version import __version__
+from .cache import Expiry
 from .client import TriCore
-from .document import Acc, Filter, GroupBy, Stage
+from .document import Acc, Bulk, Filter, GroupBy, Stage
 from .errors import (
     NOT_LEADER,
     OUTCOME_UNKNOWN,
@@ -51,7 +52,9 @@ from .params import sql_param as _sql_param
 from .pool import Pool
 from .tls import TlsOptions
 from .types import (
+    CacheLock,
     CypherRows,
+    FreshRead,
     GraphPath,
     Page,
     Response,
@@ -64,7 +67,7 @@ from .types import (
 
 __all__ = [
     "TriCore", "Pool", "Rows", "Response", "TlsOptions", "Features",
-    "Filter", "Stage", "Acc", "GroupBy",
+    "Filter", "Stage", "Acc", "GroupBy", "Bulk", "Expiry", "CacheLock", "FreshRead",
     "CypherRows", "Page", "GraphPath", "Traversal", "VectorHits", "VectorMatch",
     "StreamEntry", "SqlSource", "DocumentSource",
     "bind_params", "sql_literal", "quote_sql",
