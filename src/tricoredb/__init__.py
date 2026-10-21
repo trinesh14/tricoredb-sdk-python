@@ -59,6 +59,7 @@ from .types import (
     Page,
     Response,
     Rows,
+    SearchOptions,
     StreamEntry,
     Traversal,
     VectorHits,
@@ -79,6 +80,6 @@ _ = (
     DEFAULT_PORT, MAX_CONTROL_FRAME_SIZE, MAX_FRAME_SIZE, MAX_SUPPORTED_FRAME_VERSION,
     PROTOCOL, PROTOCOL_VERSION, VERSION, FEATURE_CORRELATION_ID, FEATURE_SERVER_PARAMS,
     FEATURE_SESSION_TXN, FEATURES, LlmSource, __version__, _encode_body, _decimal_param,
-    _sql_param,
+    _sql_param, SearchOptions,
 )
 del _

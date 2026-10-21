@@ -10,7 +10,7 @@ from typing import Any, Callable
 import pytest
 from _peers import EnvelopePeer
 
-from tricoredb import Bulk, CacheLock, Expiry, Filter, FreshRead, TriCore, TriCoreError
+from tricoredb import Bulk, CacheLock, Expiry, Filter, FreshRead, SearchOptions, TriCore, TriCoreError
 
 MISSING = object()
 INF = float("inf")
@@ -362,6 +362,18 @@ CASES: list[tuple[Any, ...]] = [
     ("vector_search with options", lambda d: d.vector_search("c", [1, 2], 2, options={"using": "title"}),
      {"Vector": {"Search": {"collection": "c", "vector": [1.0, 2.0], "top_k": 2, "filter": None,
                             "using": "title"}}}, MISSING, MISSING),
+    ("vector_search with the newest typed options",
+     lambda d: d.vector_search("c", [1, 2], 2, options=SearchOptions(
+         ef_search=80, exact=False, score_metric="linf", filter_strategy="exact",
+         hybrid_alpha=0.25, score_expr="score * 2")),
+     {"Vector": {"Search": {"collection": "c", "vector": [1.0, 2.0], "top_k": 2, "filter": None,
+                            "ef_search": 80, "exact": False, "score_metric": "linf",
+                            "filter_strategy": "exact", "hybrid_alpha": 0.25,
+                            "score_expr": "score * 2"}}}, MISSING, MISSING),
+    ("vector_create_collection with l1 and binary",
+     lambda d: d.vector_create_collection("c", 4, metric="l1", quantization="binary"),
+     {"Vector": {"CreateCollection": {"collection": "c", "dimension": 4, "metric": "l1",
+                                      "quantization": "binary"}}}, MISSING, MISSING),
     ("vector_search sends what it always sent", lambda d: d.vector_search("c", [1, 2], 2),
      {"Vector": {"Search": {"collection": "c", "vector": [1.0, 2.0], "top_k": 2, "filter": None}}},
      MISSING, MISSING),

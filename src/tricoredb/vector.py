@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Optional
 
 from ._base import ClientBase
-from .types import Page, VectorHits
+from .types import Page, SearchOptions, VectorHits
 
 
 def _example(example: Any) -> Any:
@@ -23,8 +23,9 @@ class VectorMixin(ClientBase):
         quantization: Optional[str] = None,
         database: str = "main",
     ) -> dict[str, Any]:
-        """``metric`` is ``cosine``, ``dot`` or ``l2``; ``quantization`` is ``none``
-        or ``int8``. Both are validated by the server, which refuses by name."""
+        """``metric`` is ``cosine``, ``dot``, ``l2``, ``l1`` or ``linf``;
+        ``quantization`` is ``none``, ``int8`` or ``binary``. Both are validated by
+        the server, which refuses by name."""
         op: dict[str, Any] = {"collection": collection, "dimension": dimension, "metric": metric}
         if quantization is not None:
             op["quantization"] = quantization
@@ -71,7 +72,7 @@ class VectorMixin(ClientBase):
         top_k: int = 10,
         filter: Optional[dict[str, Any]] = None,
         database: str = "main",
-        options: Optional[Mapping[str, Any]] = None,
+        options: Optional[SearchOptions | Mapping[str, Any]] = None,
     ) -> VectorHits:
         """Nearest neighbours, best first. ``filter`` is a flat object of
         top-level metadata field to required value (exact equality only).
@@ -108,7 +109,7 @@ class VectorMixin(ClientBase):
         filter: Optional[dict[str, Any]] = None,
         min_score: Optional[float] = None,
         include_vectors: Optional[bool] = None,
-        options: Optional[Mapping[str, Any]] = None,
+        options: Optional[SearchOptions | Mapping[str, Any]] = None,
         database: str = "main",
     ) -> list[list[dict[str, Any]]]:
         """Several query vectors in one request: one hit list per query, in the

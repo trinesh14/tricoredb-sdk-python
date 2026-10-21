@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Literal, Optional, TypedDict
 
 from .errors import NOT_LEADER
 
@@ -119,6 +119,28 @@ class Page:
         return f"Page(items={len(self.items)}, total={self.total}, truncated={self.truncated})"
 
 
+class SearchOptions(TypedDict, total=False):
+    """The server's vector search options, by their wire names, for the
+    ``options`` argument of ``vector_search`` and ``vector_search_batch``.
+    Every key is optional; a key the server does not know is refused by it."""
+
+    offset: int
+    include_metadata: bool
+    max_distance: float
+    ef_search: int
+    exact: bool
+    score_metric: Literal["cosine", "dot", "l2", "l1", "linf"]
+    filter_strategy: Literal["auto", "graph", "exact"]
+    using: str
+    tenant: str
+    namespace: str
+    sparse: dict[str, Any]
+    hybrid_alpha: float
+    explain: bool
+    score_expr: str
+
+
+@dataclass
 class VectorMatch:
     """One ``vector_search`` hit. Higher is always closer, whatever the metric:
     ``l2`` scores are negated squared distances, so they are ``<= 0``."""
