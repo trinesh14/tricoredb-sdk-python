@@ -6,6 +6,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `query_cached` and `query_cache_invalidate`: cache-aside over `query()`. A hit
+  returns the rows from the cache without running the SQL; a miss runs the query
+  once and stores the result for `ttl_ms` (required — no implicit
+  "cache for ever"). The default key is a length-framed hash of the database,
+  SQL, bound args and `scope`. `scope` binds an entry to an identity or tenant
+  so a result cached for one is never served to another — set it for any query
+  whose result depends on who is asking. `stampede` switches to
+  stale-while-revalidate with lease-based stampede protection; `force`
+  recomputes and overwrites. A cached entry that is not a rows payload is
+  rejected rather than served (a namespace writer could plant one). A
+  convenience layer over existing cache ops — no server change.
+- Cache geospatial methods `cache_geo_add`, `cache_geo_pos`, `cache_geo_dist`
+  and `cache_geo_search`, with a `Geo` helper (`member`, `point`, `radius`,
+  `box`) for the search centre and shape; results are `GeoPosition` / `GeoHit`.
+- Cache stream consumer groups: `cache_xgroup_create`, `cache_xreadgroup`,
+  `cache_xack`, `cache_xpending`.
+- Document filter builders for the server's full predicate vocabulary: `nin`,
+  `contains_all`, `exists`, `regex`, `prefix`, `text`, `elem_match`, `size`,
+  `type`, `geo_box`, `geo_near`, `collated`, `or_` and `not_` (joining `and_`).
+- Aggregation stage builders: `set`, `unwind`, `unset`, `replace_root`,
+  `bucket`, `lookup`, `facet` and `graph_lookup`.
+- These need a server that supports the operations; an older server answers
+  them with an error.
+
 ### Changed
 
 - Against server 0.1.0-rc.3 and later, a `begin()` inside an open session

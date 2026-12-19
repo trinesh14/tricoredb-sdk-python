@@ -12,7 +12,9 @@ class Filter:
     """Builders for a document filter.
 
     ``field`` takes dot notation and a missing path never matches (``ne``
-    included). There is no ``or``, ``not`` or regex, because the server has none.
+    included). These cover the server's full predicate vocabulary, including
+    boolean composition (``and_``/``or_``/``not_``), regular expressions and the
+    geospatial predicates.
     """
 
     @staticmethod
@@ -48,14 +50,86 @@ class Filter:
         return {"In": {"field": field, "values": list(values)}}
 
     @staticmethod
+    def nin(field: str, values: Any) -> dict[str, Any]:
+        """``field`` equals none of ``values``."""
+        return {"Nin": {"field": field, "values": list(values)}}
+
+    @staticmethod
     def contains(field: str, value: Any) -> dict[str, Any]:
         """Substring of a string field, or membership in an array field."""
         return {"Contains": {"field": field, "value": value}}
 
     @staticmethod
+    def contains_all(field: str, values: Any) -> dict[str, Any]:
+        """An array ``field`` contains every one of ``values``."""
+        return {"ContainsAll": {"field": field, "values": list(values)}}
+
+    @staticmethod
+    def exists(field: str, exists: bool = True) -> dict[str, Any]:
+        """``field`` is present (or, with ``False``, absent)."""
+        return {"Exists": {"field": field, "exists": bool(exists)}}
+
+    @staticmethod
+    def regex(field: str, pattern: str, case_insensitive: bool = False) -> dict[str, Any]:
+        """``field`` matches a regular expression."""
+        return {"Regex": {"field": field, "pattern": pattern, "case_insensitive": bool(case_insensitive)}}
+
+    @staticmethod
+    def prefix(field: str, prefix: str, case_insensitive: bool = False) -> dict[str, Any]:
+        """``field`` is a string starting with ``prefix``."""
+        return {"Prefix": {"field": field, "prefix": prefix, "case_insensitive": bool(case_insensitive)}}
+
+    @staticmethod
+    def text(field: str, query: str, match_all: bool = False) -> dict[str, Any]:
+        """A full-text match; ``match_all`` requires every term rather than any."""
+        return {"Text": {"field": field, "query": query, "match_all": bool(match_all)}}
+
+    @staticmethod
+    def elem_match(field: str, filter: Any) -> dict[str, Any]:
+        """An array ``field`` has an element matching ``filter``."""
+        return {"ElemMatch": {"field": field, "filter": filter}}
+
+    @staticmethod
+    def size(field: str, size: int) -> dict[str, Any]:
+        """An array ``field`` has exactly ``size`` elements."""
+        return {"Size": {"field": field, "size": size}}
+
+    @staticmethod
+    def type(field: str, types: Sequence[str]) -> dict[str, Any]:
+        """``field`` has one of the given JSON types (``String``, ``Number``,
+        ``Integer``, ``Boolean``, ``Object``, ``Array``, ``Null``)."""
+        return {"Type": {"field": field, "types": list(types)}}
+
+    @staticmethod
+    def geo_box(field: str, min: Sequence[float], max: Sequence[float]) -> dict[str, Any]:
+        """A ``[lon, lat]`` ``field`` inside the box with the given corners."""
+        return {"GeoBox": {"field": field, "min": [min[0], min[1]], "max": [max[0], max[1]]}}
+
+    @staticmethod
+    def geo_near(field: str, center: Sequence[float], radius_m: float) -> dict[str, Any]:
+        """A ``[lon, lat]`` ``field`` within ``radius_m`` metres of ``center``."""
+        return {"GeoNear": {"field": field, "center": [center[0], center[1]], "radius_m": radius_m}}
+
+    @staticmethod
+    def collated(collation: Mapping[str, Any], filter: Any) -> dict[str, Any]:
+        """Apply ``filter`` under a collation, e.g.
+        ``{"case_insensitive": True}`` or ``{"numeric": True}``."""
+        return {"Collated": {"collation": dict(collation), "filter": filter}}
+
+    @staticmethod
     def and_(*filters: Any) -> dict[str, Any]:
         """Every sub-filter must match. No arguments matches everything."""
         return {"And": list(filters)}
+
+    @staticmethod
+    def or_(*filters: Any) -> dict[str, Any]:
+        """At least one sub-filter must match."""
+        return {"Or": list(filters)}
+
+    @staticmethod
+    def not_(filter: Any) -> dict[str, Any]:
+        """The sub-filter must not match."""
+        return {"Not": filter}
 
 
 class GroupBy:
@@ -100,11 +174,7 @@ SortKey = Union[str, "tuple[str, bool]", "dict[str, Any]"]
 
 
 class Stage:
-    """Builders for one aggregation stage. Stages run strictly in order.
-
-    ``$lookup``, ``$unwind``, ``$facet``, ``$out``, ``$addFields`` and computed
-    expressions are not implemented by the server and are refused by name.
-    """
+    """Builders for one aggregation stage. Stages run strictly in order."""
 
     @staticmethod
     def match(filter: Any) -> dict[str, Any]:
@@ -151,6 +221,70 @@ class Stage:
     def count(field: str) -> dict[str, Any]:
         """Replace the stream with one document holding the input count."""
         return {"Count": {"field": field}}
+
+    @staticmethod
+    def set(fields: Mapping[str, Any]) -> dict[str, Any]:
+        """Set or compute top-level fields; an expression reads the document as
+        it entered the stage."""
+        return {"Set": dict(fields)}
+
+    @staticmethod
+    def unwind(field: str) -> dict[str, Any]:
+        """Emit one document per element of the array at ``field``."""
+        return {"Unwind": field}
+
+    @staticmethod
+    def unset(fields: Sequence[str]) -> dict[str, Any]:
+        """Drop the named top-level fields."""
+        return {"Unset": list(fields)}
+
+    @staticmethod
+    def replace_root(field: str) -> dict[str, Any]:
+        """Promote the sub-document at ``field`` to be the whole document."""
+        return {"ReplaceRoot": field}
+
+    @staticmethod
+    def bucket(
+        group_by: str,
+        boundaries: Sequence[Any],
+        default: Any = None,
+        output: Optional[list[Any]] = None,
+    ) -> dict[str, Any]:
+        """Group documents into ranges of ``group_by`` by ``boundaries``;
+        ``output`` accumulators come from :meth:`Stage.acc` (default: a count)."""
+        return {"Bucket": {"group_by": group_by, "boundaries": list(boundaries),
+                           "default": default, "output": list(output or [])}}
+
+    @staticmethod
+    def lookup(from_: str, local_field: str, foreign_field: str, as_: str) -> dict[str, Any]:
+        """Left-join ``from_``, adding each document an array ``as_`` of the matching documents."""
+        return {"Lookup": {"from": from_, "local_field": local_field,
+                           "foreign_field": foreign_field, "as": as_}}
+
+    @staticmethod
+    def facet(branches: Mapping[str, Sequence[Any]]) -> dict[str, Any]:
+        """Run several sub-pipelines over the same input; each named branch is an
+        array in the output."""
+        return {"Facet": {name: list(stages) for name, stages in branches.items()}}
+
+    @staticmethod
+    def graph_lookup(
+        from_: str,
+        start_with: str,
+        connect_from_field: str,
+        connect_to_field: str,
+        as_: str,
+        max_depth: Optional[int] = None,
+        depth_field: Optional[str] = None,
+        restrict_search_with_match: Any = None,
+    ) -> dict[str, Any]:
+        """Recursive join: follow ``connect_from_field`` -> ``connect_to_field``
+        from ``start_with``, into array ``as_``."""
+        return {"GraphLookup": {"from": from_, "start_with": start_with,
+                                "connect_from_field": connect_from_field,
+                                "connect_to_field": connect_to_field, "as": as_,
+                                "max_depth": max_depth, "depth_field": depth_field,
+                                "restrict_search_with_match": restrict_search_with_match}}
 
 
 class Bulk:

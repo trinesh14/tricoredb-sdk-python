@@ -32,7 +32,7 @@ from ._handshake import (
     Features,
 )
 from ._version import __version__
-from .cache import Expiry
+from .cache import Expiry, Geo
 from .client import TriCore
 from .document import Acc, Bulk, Filter, GroupBy, Stage
 from .errors import (
@@ -55,6 +55,8 @@ from .types import (
     CacheLock,
     CypherRows,
     FreshRead,
+    GeoHit,
+    GeoPosition,
     GraphPath,
     Page,
     Response,
@@ -68,7 +70,8 @@ from .types import (
 
 __all__ = [
     "TriCore", "Pool", "Rows", "Response", "TlsOptions", "Features",
-    "Filter", "Stage", "Acc", "GroupBy", "Bulk", "Expiry", "CacheLock", "FreshRead",
+    "Filter", "Stage", "Acc", "GroupBy", "Bulk", "Expiry", "Geo", "CacheLock", "FreshRead",
+    "GeoPosition", "GeoHit",
     "CypherRows", "Page", "GraphPath", "Traversal", "VectorHits", "VectorMatch",
     "StreamEntry", "SqlSource", "DocumentSource",
     "bind_params", "sql_literal", "quote_sql",

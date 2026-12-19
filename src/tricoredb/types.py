@@ -277,6 +277,24 @@ class CacheLock:
         return self.acquired
 
 
+@dataclass(frozen=True)
+class GeoPosition:
+    """A member's place on the globe, as ``cache_geo_pos`` reports it."""
+
+    lon: float
+    lat: float
+
+
+@dataclass(frozen=True)
+class GeoHit:
+    """One ``cache_geo_search`` match, with its distance from the centre in metres."""
+
+    member: bytes
+    distance_m: float
+    lon: float
+    lat: float
+
+
 def stream_entries(payload: dict[str, Any]) -> list[StreamEntry]:
     return [
         StreamEntry(e["id"], [(bytes(f), bytes(v)) for f, v in e.get("fields", [])])

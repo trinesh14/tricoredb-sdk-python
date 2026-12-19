@@ -12,7 +12,14 @@ from typing import Any, Optional, Union
 
 from ._base import ClientBase
 from .errors import TriCoreError
-from .types import CacheLock, FreshRead, StreamEntry, stream_entries
+from .types import (
+    CacheLock,
+    FreshRead,
+    GeoHit,
+    GeoPosition,
+    StreamEntry,
+    stream_entries,
+)
 
 
 def _bytes(value: Any, name: str) -> list[int]:
@@ -119,6 +126,30 @@ class Expiry:
     def set(ttl_ms: int) -> dict[str, Any]:
         """Expire this many milliseconds from now."""
         return {"Set": {"ttl_ms": ttl_ms}}
+
+
+class Geo:
+    """The centre and shape a ``cache_geo_search`` takes."""
+
+    @staticmethod
+    def member(member: Any) -> dict[str, Any]:
+        """Search around an existing member of the set."""
+        return {"Member": _bytes(member, "member")}
+
+    @staticmethod
+    def point(lon: float, lat: float) -> dict[str, Any]:
+        """Search around an explicit point."""
+        return {"Point": {"lon": _score(lon, "lon"), "lat": _score(lat, "lat")}}
+
+    @staticmethod
+    def radius(radius_m: float) -> dict[str, Any]:
+        """A circle of ``radius_m`` metres."""
+        return {"Radius": {"radius_m": _score(radius_m, "radius_m")}}
+
+    @staticmethod
+    def box(width_m: float, height_m: float) -> dict[str, Any]:
+        """An axis-aligned box, centred on the search point."""
+        return {"Box": {"width_m": _score(width_m, "width_m"), "height_m": _score(height_m, "height_m")}}
 
 
 class CacheMixin(ClientBase):
@@ -1039,3 +1070,114 @@ class CacheMixin(ClientBase):
         if limit is not None:
             op["limit"] = limit
         return dict(self._json({"Cache": {"Poll": op}}, database))
+
+    # -- cache: geospatial (sorted-set backed) --
+
+    def cache_geo_add(
+        self,
+        namespace: str,
+        key: str,
+        members: Sequence[tuple[Any, float, float]],
+        database: str = "main",
+    ) -> dict[str, Any]:
+        """Place ``(member, lon, lat)`` triples on the globe, storing each as a
+        geohash score. Re-adding a member moves it. Returns ``{"added",
+        "updated"}``, as ``cache_zadd`` does. A longitude or latitude outside the
+        Web Mercator bounds is refused and nothing is written."""
+        items = list(members)
+        if not items:
+            raise TriCoreError("members must be a non-empty sequence of (member, lon, lat) triples")
+        wire = []
+        for m in items:
+            if not isinstance(m, (tuple, list)) or len(m) != 3:
+                raise TriCoreError("each member must be a (member, lon, lat) triple")
+            wire.append({"member": _bytes(m[0], "member"),
+                         "lon": _score(m[1], "lon"), "lat": _score(m[2], "lat")})
+        return dict(self._json(
+            {"Cache": {"GeoAdd": {"namespace": namespace, "key": key, "members": wire}}}, database))
+
+    def cache_geo_pos(
+        self, namespace: str, key: str, members: Sequence[Any], database: str = "main",
+    ) -> list[Optional[GeoPosition]]:
+        """Each member's position in order; ``None`` where the member is absent."""
+        body = self._json(
+            {"Cache": {"GeoPos": {"namespace": namespace, "key": key,
+                                  "members": _byte_arrays(members, "members")}}}, database)
+        out: list[Optional[GeoPosition]] = []
+        for p in body.get("positions", []):
+            out.append(GeoPosition(float(p["lon"]), float(p["lat"])) if isinstance(p, dict) else None)
+        return out
+
+    def cache_geo_dist(
+        self, namespace: str, key: str, from_member: Any, to_member: Any, database: str = "main",
+    ) -> Optional[float]:
+        """Metres between two members, or ``None`` when either is absent."""
+        body = self._json(
+            {"Cache": {"GeoDist": {"namespace": namespace, "key": key,
+                                   "from": _bytes(from_member, "from_member"),
+                                   "to": _bytes(to_member, "to_member")}}}, database)
+        d = body.get("distance_m")
+        return float(d) if isinstance(d, (int, float)) else None
+
+    def cache_geo_search(
+        self,
+        namespace: str,
+        key: str,
+        from_: dict[str, Any],
+        within: dict[str, Any],
+        farthest_first: bool = False,
+        limit: Optional[int] = None,
+        database: str = "main",
+    ) -> list[GeoHit]:
+        """Members within a shape around a centre. Build ``from_`` with
+        :meth:`Geo.member`/:meth:`Geo.point` and ``within`` with
+        :meth:`Geo.radius`/:meth:`Geo.box`. Hits come nearest-first unless
+        ``farthest_first`` is set; ``limit`` caps the count."""
+        body = self._json(
+            {"Cache": {"GeoSearch": {"namespace": namespace, "key": key, "from": from_,
+                                     "within": within, "farthest_first": bool(farthest_first),
+                                     "limit": limit}}}, database)
+        return [GeoHit(bytes(m["member"]), float(m["distance_m"]), float(m["lon"]), float(m["lat"]))
+                for m in body.get("members", [])]
+
+    # -- cache: stream consumer groups --
+
+    def cache_xgroup_create(
+        self, namespace: str, key: str, group: str, start: str = "$", database: str = "main",
+    ) -> dict[str, Any]:
+        """Create a consumer group reading from ``start`` (an id, ``0`` for the
+        whole stream, or ``$`` for only entries added after now). Returns
+        ``{"created", "group", "last"}``."""
+        body = self._json(
+            {"Cache": {"XGroupCreate": {"namespace": namespace, "key": key,
+                                        "group": group, "start": start}}}, database)
+        return {"created": bool(body.get("created")), "group": body.get("group"),
+                "last": body.get("last")}
+
+    def cache_xreadgroup(
+        self, namespace: str, key: str, group: str, consumer: str,
+        count: Optional[int] = None, database: str = "main",
+    ) -> list[StreamEntry]:
+        """Deliver entries not yet handed to this group to ``consumer``; they stay
+        pending until acknowledged with :meth:`cache_xack`."""
+        return stream_entries(self._json(
+            {"Cache": {"XReadGroup": {"namespace": namespace, "key": key, "group": group,
+                                      "consumer": consumer, "count": count}}}, database))
+
+    def cache_xack(
+        self, namespace: str, key: str, group: str, ids: Sequence[str], database: str = "main",
+    ) -> int:
+        """Acknowledge delivered entries, removing them from the group's pending set."""
+        return int(self._json(
+            {"Cache": {"XAck": {"namespace": namespace, "key": key, "group": group,
+                                "ids": list(ids)}}}, database)["acknowledged"])
+
+    def cache_xpending(
+        self, namespace: str, key: str, group: str, database: str = "main",
+    ) -> dict[str, Any]:
+        """The group's pending entries: ``{"group", "pending": [{"id", "consumer",
+        "deliveries"}], "count"}``."""
+        body = self._json(
+            {"Cache": {"XPending": {"namespace": namespace, "key": key, "group": group}}}, database)
+        return {"group": body.get("group"), "pending": list(body.get("pending", [])),
+                "count": body.get("count")}

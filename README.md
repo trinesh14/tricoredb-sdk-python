@@ -135,6 +135,37 @@ resp.warnings    # non-fatal server warnings
   is a string** — convert to the type you need.
 - `execute(sql, args=None)` returns a `Response`, for writes and DDL.
 
+### Caching a query
+
+`query_cached()` is cache-aside over `query()`: a hit returns the rows from the
+cache without touching the SQL engine; a miss runs the query once and stores the
+result. `ttl_ms` is required.
+
+```python
+# Runs once, then served from the cache for a minute.
+rows = db.query_cached("SELECT * FROM users WHERE city = ?", ["London"], ttl_ms=60_000)
+
+# Per-user / per-tenant: scope binds the entry to an identity, so one user's
+# cached rows are never served to another.
+mine = db.query_cached("SELECT * FROM documents", ttl_ms=30_000, scope=f"user:{user_id}")
+
+# Stale-while-revalidate with lease-based stampede protection.
+hot = db.query_cached("SELECT * FROM leaderboard", ttl_ms=30_000, stampede=True)
+
+# After a write, drop the entry (same sql + args + scope) so the next read is fresh.
+db.query_cache_invalidate("SELECT * FROM users WHERE city = ?", ["London"])
+```
+
+The default key is a stable hash of the database, SQL, bound args and `scope`;
+override with `key=` / `namespace=`. `force=True` recomputes and overwrites.
+Only the rows are cached (not warnings or diagnostics).
+
+**Set `scope` whenever a query's result depends on who is asking** (row-level
+security, per-tenant filters, session context): without it a result cached for
+one user can be served to the next. A cache entry is only as private as its
+namespace — restrict cache *write* access so an entry cannot be poisoned (a
+payload that is not a rows shape is rejected rather than served).
+
 ### Parameters
 
 Use `?` placeholders. `query()` and `execute()` send values **separately** from
@@ -227,8 +258,11 @@ db.doc_aggregate("people", [
 ])
 ```
 
-Filters: `all`, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in_`, `contains`, `and_`.
-Stages: `match`, `group`, `sort`, `skip`, `limit`, `project`, `count`.
+Filters: `all`, `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `in_`, `nin`, `contains`,
+`contains_all`, `exists`, `regex`, `prefix`, `text`, `elem_match`, `size`,
+`type`, `geo_box`, `geo_near`, `collated`, `and_`, `or_`, `not_`.
+Stages: `match`, `group`, `sort`, `skip`, `limit`, `project`, `count`, `set`,
+`unwind`, `unset`, `replace_root`, `bucket`, `lookup`, `facet`, `graph_lookup`.
 
 Also: `doc_update`, `doc_update_many`, `doc_delete`, `doc_list_collections`,
 `doc_drop_collection`, `doc_create_index`, `doc_drop_index`, `doc_list_indexes`,
@@ -393,6 +427,20 @@ lock = db.cache_lock_acquire("locks", "report", "worker-1", 30_000)
 if lock:
     # pass lock.token to whatever the lock protects, then:
     db.cache_lock_release("locks", "report", "worker-1")
+
+from tricoredb import Geo
+
+# Geospatial: members placed on the globe, searchable by radius or box.
+db.cache_geo_add("geo", "cities", [("palermo", 13.361, 38.115), ("catania", 15.087, 37.502)])
+metres = db.cache_geo_dist("geo", "cities", "palermo", "catania")
+near = db.cache_geo_search("geo", "cities", Geo.member("palermo"), Geo.radius(200_000))
+
+# Streams with consumer groups: each entry is delivered once per group,
+# and stays pending until acknowledged.
+db.cache_xgroup_create("events", "orders", "workers", "0")
+batch = db.cache_xreadgroup("events", "orders", "workers", "worker-1", 10)
+db.cache_xack("events", "orders", "workers", [e.id for e in batch])
+stuck = db.cache_xpending("events", "orders", "workers")
 ```
 
 | Group | Methods |
@@ -400,6 +448,8 @@ if lock:
 | Keys | `cache_mget`, `cache_mset`, `cache_set_if`, `cache_compare_and_swap`, `cache_get_del`, `cache_get_set`, `cache_get_ex`, `cache_append`, `cache_expire_at` |
 | Freshness | `cache_set_fresh`, `cache_get_fresh`, `cache_set_missing`, `cache_warm` |
 | Sorted sets | `cache_zadd`, `cache_zrem`, `cache_zscore`, `cache_zcard`, `cache_zrank`, `cache_zrange`, `cache_zrange_with_scores`, `cache_zrangebyscore`, `cache_zrangebyscore_with_scores`, `cache_zincrby` |
+| Geospatial | `cache_geo_add`, `cache_geo_pos`, `cache_geo_dist`, `cache_geo_search` (with `Geo`) |
+| Stream groups | `cache_xgroup_create`, `cache_xreadgroup`, `cache_xack`, `cache_xpending` |
 | Locks | `cache_lock_acquire`, `cache_lock_renew`, `cache_lock_release` |
 | Bitmaps | `cache_set_bit`, `cache_get_bit`, `cache_bit_count`, `cache_bit_pos`, `cache_bit_op` |
 | HyperLogLog | `cache_pfadd`, `cache_pfcount`, `cache_pfmerge` |
