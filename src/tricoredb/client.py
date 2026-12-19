@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import socket
 import threading
 import time
+import uuid
 from collections.abc import Iterator, Sequence
 from typing import Any, Optional
 
@@ -300,6 +302,108 @@ class TriCore(CacheMixin, DocumentMixin, VectorMixin, GraphMixin, LlmMixin):
             err.not_sent = True
             raise err
         return {"sql": sql, "params": [sql_param(a) for a in args]}
+
+    def query_cached(
+        self,
+        sql: str,
+        args: Optional[Sequence[Any]] = None,
+        *,
+        ttl_ms: int,
+        namespace: str = "query_cache",
+        key: Optional[str] = None,
+        scope: Optional[str] = None,
+        force: bool = False,
+        stampede: bool = False,
+        fresh_ms: Optional[int] = None,
+        owner: Optional[str] = None,
+        lease_ms: int = 5000,
+        database: str = "main",
+    ) -> Rows:
+        """Run a read and cache its rows (cache-aside).
+
+        On a hit the rows come from the cache without touching the SQL engine;
+        on a miss the query runs and its result is stored for ``ttl_ms`` (which
+        is required -- there is no implicit "cache for ever"). The default key is
+        a stable hash of the database, SQL, bound args and ``scope``.
+
+        Set ``scope`` to an identity or tenant whenever the query's result
+        depends on who is asking (row-level security, per-tenant filters): a
+        result cached under one scope is never served to another. ``stampede``
+        switches to stale-while-revalidate with lease-based stampede protection;
+        ``force`` recomputes and overwrites.
+
+        Only the rows are cached, not warnings or diagnostics. A cache entry is
+        untrusted (any namespace writer can set it): a payload that is not a rows
+        shape is rejected rather than served.
+        """
+        if isinstance(ttl_ms, bool) or not isinstance(ttl_ms, int) or ttl_ms <= 0:
+            raise TriCoreError("query_cached: ttl_ms must be a positive number of milliseconds")
+        k = key if key is not None else self._query_cache_key(database, sql, args, scope)
+
+        if stampede and not force:
+            own = owner if owner is not None else uuid.uuid4().hex
+            read = self.cache_get_fresh(namespace, k, own, lease_ms, database)
+            we_compute = read.lease or read.refresh
+            if read.value is not None and not we_compute:
+                return self._rows_from_cache(read.value)
+            rows = self.query(sql, args, database)
+            if we_compute:
+                self.cache_set_fresh(namespace, k, self._serialize_rows(rows),
+                                     fresh_ms if fresh_ms is not None else ttl_ms, ttl_ms, database)
+            return rows
+
+        if not force:
+            hit = self.cache_get(namespace, k, database)
+            if hit is not None:
+                return self._rows_from_cache(hit)
+        rows = self.query(sql, args, database)
+        self.cache_set(namespace, k, self._serialize_rows(rows), ttl_ms, database)
+        return rows
+
+    def query_cache_invalidate(
+        self,
+        sql: str,
+        args: Optional[Sequence[Any]] = None,
+        *,
+        namespace: str = "query_cache",
+        key: Optional[str] = None,
+        scope: Optional[str] = None,
+        database: str = "main",
+    ) -> bool:
+        """Drop a ``query_cached`` entry, e.g. after a write. Pass the same
+        ``sql``/``args``/``scope`` (or ``key``/``namespace``) used to cache it."""
+        k = key if key is not None else self._query_cache_key(database, sql, args, scope)
+        return self.cache_delete(namespace, k, database)
+
+    @staticmethod
+    def _query_cache_key(database: str, sql: str, args: Optional[Sequence[Any]],
+                         scope: Optional[str]) -> str:
+        # Length-prefix each part so no part's contents can be read as a
+        # delimiter, and bind the scope so one scope's rows never serve another.
+        h = hashlib.sha256()
+        arg_repr = json.dumps(list(args) if args is not None else None,
+                              separators=(",", ":"), default=repr, sort_keys=False)
+        for part in (database, sql, arg_repr, scope or ""):
+            b = part.encode("utf-8")
+            h.update(len(b).to_bytes(4, "big"))
+            h.update(b)
+        return h.hexdigest()
+
+    @staticmethod
+    def _serialize_rows(rows: Rows) -> bytes:
+        return json.dumps({"columns": rows.columns, "rows": rows.rows},
+                          separators=(",", ":"), default=repr).encode("utf-8")
+
+    @staticmethod
+    def _rows_from_cache(value: bytes) -> Rows:
+        try:
+            parsed = json.loads(bytes(value).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as e:
+            raise ProtocolError("query_cached: the cached entry is not valid JSON") from e
+        if (not isinstance(parsed, dict) or not isinstance(parsed.get("columns"), list)
+                or not isinstance(parsed.get("rows"), list)):
+            raise ProtocolError("query_cached: the cached entry is not a rows payload")
+        return Rows(parsed["columns"], parsed["rows"])
 
     def admin_ping(self, database: str = "main") -> None:
         """Round-trip through the full pipeline. Needs Admin and the cluster module."""
