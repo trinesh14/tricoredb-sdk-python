@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tricoredb"
-version = "0.3.0"
+version = "1.0.0"
 description = "TriCoreDB client for Python, speaking the native tricore protocol (SQL, cache, document, vector, graph)"
 readme = "README.md"
 requires-python = ">=3.9"
